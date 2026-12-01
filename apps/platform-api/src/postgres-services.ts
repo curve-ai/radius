@@ -65,6 +65,8 @@ interface PostgresIdentity extends PlatformRequestIdentity {
   developerTokenId: string;
   organizationId: string;
   scopes: ReadonlySet<DeveloperTokenScope>;
+  /** Set for an agent token: the only agent ref it may act on. */
+  restrictedAgentRef: string | null;
 }
 
 interface BrowserSessionIdentity extends PlatformRequestIdentity {
@@ -104,6 +106,13 @@ const ROLE_SCOPES: Record<
   ],
   viewer: ["agent.read", "deployment.read", "installation.write"],
 };
+
+// The most an agent token can do, whatever scopes its row holds.
+const AGENT_TOKEN_SCOPES: ReadonlySet<DeveloperTokenScope> = new Set([
+  "agent.read",
+  "deployment.read",
+  "deployment.write",
+]);
 
 export interface PostgresPlatformOptions {
   connectionString: string;
@@ -304,6 +313,7 @@ export async function createPostgresPlatformServices(
 
     prepareAgentDeployment: async ({ identity, request, idempotencyKey }) => {
       const actor = requireDatabaseMutationIdentity(identity);
+      requireTokenAllowsAgent(actor, request.agent);
       const access = await requireOrganizationMutationAccess(
         pool,
         actor,
@@ -331,6 +341,7 @@ export async function createPostgresPlatformServices(
       idempotencyKey,
     }) => {
       const actor = requireDatabaseMutationIdentity(identity);
+      requireTokenAllowsAgent(actor, agent);
       const access = await requireOrganizationMutationAccess(
         pool,
         actor,
@@ -548,6 +559,8 @@ async function authenticate(
     organization_name: string;
     role_code: PlatformOrganizationRole;
     scopes: DeveloperTokenScope[];
+    restricted_agent_id: string | null;
+    restricted_agent_ref: string | null;
   }>(
     `
       SELECT
@@ -558,7 +571,9 @@ async function authenticate(
         organization.slug AS organization_slug,
         organization.display_name AS organization_name,
         membership.role_code,
-        array_agg(scope.scope_code ORDER BY scope.scope_code) AS scopes
+        array_agg(scope.scope_code ORDER BY scope.scope_code) AS scopes,
+        token.agent_id AS restricted_agent_id,
+        agent.agent_ref AS restricted_agent_ref
       FROM radius_platform.developer_tokens AS token
       JOIN radius_platform.developer_token_scopes AS scope
         ON scope.developer_token_id = token.developer_token_id
@@ -568,6 +583,10 @@ async function authenticate(
         ON account.account_id = membership.account_id
       JOIN radius_platform.organizations AS organization
         ON organization.organization_id = membership.organization_id
+      LEFT JOIN radius_platform.agents AS agent
+        ON agent.agent_id = token.agent_id
+        AND agent.organization_id = organization.organization_id
+        AND agent.lifecycle_state = 'active'
       WHERE token.token_hash = $1
         AND token.revoked_at IS NULL
         AND (token.expires_at IS NULL OR token.expires_at > clock_timestamp())
@@ -581,12 +600,25 @@ async function authenticate(
         organization.organization_id,
         organization.slug,
         organization.display_name,
-        membership.role_code
+        membership.role_code,
+        token.agent_id,
+        agent.agent_ref
     `,
     [sha256Buffer(accessToken)],
   );
   const row = result.rows[0];
   if (!row) return null;
+  // An agent token whose agent is archived or outside the token's organization
+  // is rejected outright. Treating it as an organization token would widen it.
+  if (row.restricted_agent_id !== null && row.restricted_agent_ref === null) {
+    return null;
+  }
+  let scopes = new Set(row.scopes);
+  if (row.restricted_agent_ref !== null) {
+    scopes = new Set(
+      row.scopes.filter((scope) => AGENT_TOKEN_SCOPES.has(scope)),
+    );
+  }
   await pool.query(
     `UPDATE radius_platform.developer_tokens SET last_used_at = clock_timestamp()
      WHERE developer_token_id = $1
@@ -598,7 +630,8 @@ async function authenticate(
     membershipId: row.membership_id,
     developerTokenId: row.developer_token_id,
     organizationId: row.organization_id,
-    scopes: new Set(row.scopes),
+    scopes,
+    restrictedAgentRef: row.restricted_agent_ref,
     response: {
       apiVersion: 1,
       accountId: row.account_id,
@@ -2048,6 +2081,7 @@ async function changeDeployment(options: {
   request: PromoteAgentDeploymentRequest | RollbackAgentDeploymentRequest;
   idempotencyKey: string;
 }): Promise<AgentEnvironmentChangeResponse> {
+  requireTokenAllowsAgent(options.identity, options.agent);
   const operation = `deployment.${options.action}`;
   const requestDigest = digestJson({
     agent: options.agent,
@@ -3483,6 +3517,26 @@ function requireScope(
       403,
       "FORBIDDEN",
       `Developer token lacks ${scope}`,
+    );
+  }
+}
+
+/**
+ * An agent token may only act on its own agent. Because a new agent has no
+ * token yet, this also stops agent tokens from creating agents. Organization
+ * tokens and browser sessions pass unchanged.
+ */
+function requireTokenAllowsAgent(
+  identity: DatabaseMutationIdentity,
+  agent: string,
+): void {
+  if (!isPostgresIdentity(identity)) return;
+  if (identity.restrictedAgentRef === null) return;
+  if (identity.restrictedAgentRef !== agent) {
+    throw new PlatformApiError(
+      403,
+      "FORBIDDEN",
+      "Developer token is limited to a different agent",
     );
   }
 }
