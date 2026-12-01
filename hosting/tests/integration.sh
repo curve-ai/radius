@@ -106,20 +106,28 @@ curl -sS -o /dev/null -D - "http://127.0.0.1:${TEST_REGISTRY_PORT}/v2/" \
   -u "radius:static-registry-password" \
   "http://127.0.0.1:${TEST_REGISTRY_PORT}/v2/")" == "401" ]]
 
+# Prints a prepare request for the example agent's build into environment $1.
+# $2, when given, names another agent ref in its place. Call it inside $(...)
+# so its cd stays in the subshell.
+prepare_request() {
+  cd "${ROOT_DIR}/examples/typescript-agent" && node -e '
+    const fs = require("fs");
+    const latest = JSON.parse(fs.readFileSync(".radius/builds/latest.json", "utf8"));
+    const receipt = JSON.parse(fs.readFileSync(`.radius/builds/${latest.buildDigest}/receipt.json`, "utf8"));
+    const agent = process.argv[2] || receipt.manifest.agent;
+    process.stdout.write(JSON.stringify({
+      apiVersion: 1, organization: "verify", agent,
+      environment: process.argv[1], buildDigest: receipt.buildDigest,
+      bundleSha256: receipt.bundleSha256, manifest: { ...receipt.manifest, agent },
+    }));' "$1" "${2:-}"
+}
+
 # Prepares an upload of the example agent's build directly, because the CLI
 # uses the upload password without printing it. Sets upload_id,
 # upload_username, upload_password and upload_repository.
 prepare_upload() {
   local request prepared
-  request="$(cd "${ROOT_DIR}/examples/typescript-agent" && node -e '
-    const fs = require("fs");
-    const latest = JSON.parse(fs.readFileSync(".radius/builds/latest.json", "utf8"));
-    const receipt = JSON.parse(fs.readFileSync(`.radius/builds/${latest.buildDigest}/receipt.json`, "utf8"));
-    process.stdout.write(JSON.stringify({
-      apiVersion: 1, organization: "verify", agent: receipt.manifest.agent,
-      environment: process.argv[1], buildDigest: receipt.buildDigest,
-      bundleSha256: receipt.bundleSha256, manifest: receipt.manifest,
-    }));' "$1")"
+  request="$(prepare_request "$1")"
   prepared="$(curl -fsS -X POST \
     -H "Authorization: Bearer ${access_token}" \
     -H "Content-Type: application/json" \
@@ -301,6 +309,64 @@ docker exec "${COMPOSE_PROJECT_NAME}-postgres-1" \
     SET expires_at = created_at + interval '1 millisecond'
     WHERE upload_id = '${upload_id}'" >/dev/null
 [[ "$(registry_token_status "${upload_username}:${upload_password}")" == "401" ]]
+
+# Agent tokens act on their own agent only, cannot create agents, and lose any
+# scope beyond agent and deployment access. The organization token used
+# everywhere else in this script is unaffected.
+agent_access_token="radius_pat_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+agent_token_hash="$(printf '%s' "${agent_access_token}" | shasum -a 256 | awk '{print $1}')"
+docker exec "${COMPOSE_PROJECT_NAME}-postgres-1" \
+  psql -U radius -d radius -v ON_ERROR_STOP=1 -c "
+    INSERT INTO radius_platform.agents (
+      agent_id, organization_id, agent_ref, slug, display_name
+    )
+    SELECT '70000000-0000-4000-8000-000000000001', organization_id,
+      'agent_other1', 'other1', 'Other agent'
+    FROM radius_platform.organizations WHERE slug = 'verify';
+    INSERT INTO radius_platform.developer_tokens (
+      developer_token_id, membership_id, label, agent_id, token_hash, token_prefix
+    )
+    SELECT '52000000-0000-4000-8000-000000000003', membership.membership_id,
+      'Example agent CI', agent.agent_id,
+      decode('${agent_token_hash}', 'hex'), 'radius_pat_aaaaaa'
+    FROM radius_platform.agents AS agent
+    JOIN radius_platform.organization_memberships AS membership
+      ON membership.organization_id = agent.organization_id
+      AND membership.role_code = 'owner'
+    WHERE agent.agent_ref = 'agent_example1';
+    INSERT INTO radius_platform.developer_token_scopes (
+      developer_token_id, scope_code
+    ) VALUES
+      ('52000000-0000-4000-8000-000000000003', 'deployment.write'),
+      ('52000000-0000-4000-8000-000000000003', 'token.admin');
+  " >/dev/null
+
+# Prints the HTTP status of a prepare for agent $2 using token $1.
+prepare_status() {
+  curl -sS -o /dev/null -w '%{http_code}' -X POST \
+    -H "Authorization: Bearer $1" \
+    -H "Content-Type: application/json" \
+    -H "Idempotency-Key: agent-token-$2" \
+    "http://127.0.0.1:${TEST_API_PORT}/api/platform/v1/agents/$2/deployments/prepare" \
+    --data-binary "$(prepare_request agent-token "$2")"
+}
+[[ "$(prepare_status "${agent_access_token}" agent_example1)" == "201" ]]
+[[ "$(prepare_status "${agent_access_token}" agent_other1)" == "403" ]]
+[[ "$(prepare_status "${agent_access_token}" agent_brandnew1)" == "403" ]]
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' -X POST \
+  -H "Authorization: Bearer ${agent_access_token}" \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: agent-token-promote-other" \
+  "http://127.0.0.1:${TEST_API_PORT}/api/platform/v1/agents/agent_other1/environments/staging/deployments/promote" \
+  --data-binary '{"apiVersion":1,"agentDeploymentId":"70000000-0000-4000-8000-000000000002","expectedDeploymentRevision":null}')" == "403" ]]
+[[ "$(docker exec "${COMPOSE_PROJECT_NAME}-postgres-1" \
+  psql -U radius -d radius -At -c "
+    SELECT count(*) FROM radius_platform.agents
+    WHERE agent_ref = 'agent_brandnew1'")" == "0" ]]
+# token.admin on the row is dropped, so the token cannot list or mint tokens.
+[[ "$(curl -sS -o /dev/null -w '%{http_code}' \
+  -H "Authorization: Bearer ${agent_access_token}" \
+  "http://127.0.0.1:${TEST_API_PORT}/api/platform/v1/organizations/verify/developer-tokens")" == "403" ]]
 
 client_instance_id="60000000-0000-4000-8000-000000000001"
 client_registration="$(curl -fsS -X PUT \
