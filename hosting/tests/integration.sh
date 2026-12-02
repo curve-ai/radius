@@ -371,16 +371,20 @@ prepare_status() {
 # Admins create agent tokens through the API. Unknown agents and scopes an
 # agent token cannot hold are rejected.
 create_token_response="$(mktemp)"
-# Prints the HTTP status of creating a token for agent $1 with scope $2.
+# Prints the HTTP status of creating a token for agent $1 with the
+# space-separated scopes $2.
 create_agent_token_status() {
   curl -sS -o "${create_token_response}" -w '%{http_code}' -X POST \
     -H "Authorization: Bearer ${access_token}" \
     -H "Content-Type: application/json" \
-    -H "Idempotency-Key: create-agent-token-$1-$2" \
+    -H "Idempotency-Key: create-agent-token-$1-${2// /-}" \
     "http://127.0.0.1:${TEST_API_PORT}/api/platform/v1/organizations/verify/developer-tokens" \
-    --data-binary "{\"apiVersion\":1,\"label\":\"CI $1\",\"scopes\":[\"$2\"],\"expiresAt\":null,\"agent\":\"$1\"}"
+    --data-binary "$(jq -nc --arg agent "$1" --arg scopes "$2" \
+      '{apiVersion: 1, label: "CI \($agent)", scopes: ($scopes | split(" ")),
+        expiresAt: null, agent: $agent}')"
 }
-[[ "$(create_agent_token_status agent_example1 deployment.write)" == "201" ]]
+[[ "$(create_agent_token_status agent_example1 \
+  "deployment.write deployment.read agent.read")" == "201" ]]
 [[ "$(jq -r '.token.agent' "${create_token_response}")" == "agent_example1" ]]
 api_agent_access_token="$(jq -r '.secret' "${create_token_response}")"
 [[ "$(create_agent_token_status agent_missing1 deployment.write)" == "404" ]]
@@ -395,6 +399,20 @@ rm -f "${create_token_response}"
 [[ "$(curl -fsS -H "Authorization: Bearer ${access_token}" \
   "http://127.0.0.1:${TEST_API_PORT}/api/platform/v1/organizations/verify/developer-tokens" |
   jq -r '[.tokens[] | select(.agent == "agent_example1")] | length')" == "2" ]]
+
+# Agent tokens read only their own agent.
+# Prints the HTTP status of GET path $1 with the API-created agent token.
+agent_token_get_status() {
+  curl -sS -o /dev/null -w '%{http_code}' \
+    -H "Authorization: Bearer ${api_agent_access_token}" \
+    "http://127.0.0.1:${TEST_API_PORT}/api/platform/v1/$1"
+}
+[[ "$(agent_token_get_status agents/agent_example1/deployments)" == "200" ]]
+[[ "$(agent_token_get_status agents/agent_other1/deployments)" == "403" ]]
+[[ "$(agent_token_get_status agents/agent_other1/environments/staging/deployments)" == "403" ]]
+[[ "$(curl -fsS -H "Authorization: Bearer ${api_agent_access_token}" \
+  "http://127.0.0.1:${TEST_API_PORT}/api/platform/v1/organizations/verify/agents" |
+  jq -c '[.agents[].agent]')" == '["agent_example1"]' ]]
 
 client_instance_id="60000000-0000-4000-8000-000000000001"
 client_registration="$(curl -fsS -X PUT \

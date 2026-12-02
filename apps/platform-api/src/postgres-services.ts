@@ -289,6 +289,7 @@ export async function createPostgresPlatformServices(
     listAgentDeployments: async ({ identity, agent, limit, cursor }) => {
       const actor = requireDatabaseReadIdentity(identity);
       if (isPostgresIdentity(actor)) requireScope(actor, "deployment.read");
+      requireTokenAllowsAgent(actor, agent);
       return listAgentDeployments(pool, actor, agent, limit, cursor);
     },
 
@@ -301,6 +302,7 @@ export async function createPostgresPlatformServices(
     }) => {
       const actor = requireDatabaseReadIdentity(identity);
       if (isPostgresIdentity(actor)) requireScope(actor, "deployment.read");
+      requireTokenAllowsAgent(actor, agent);
       return listAgentEnvironmentHistory(
         pool,
         actor,
@@ -1360,9 +1362,14 @@ async function listAgents(
         verification_state
       FROM radius_platform.organization_agent_inventory
       WHERE organization_id = $1
+        AND ($2::text IS NULL OR agent_ref = $2)
       ORDER BY agent_display_name, agent_ref, environment_slug
     `,
-    [organizationId],
+    // An agent token lists only its own agent.
+    [
+      organizationId,
+      isPostgresIdentity(identity) ? identity.restrictedAgentRef : null,
+    ],
   );
   const agents = new Map<string, ListAgentsResponse["agents"][number]>();
   for (const row of result.rows) {
