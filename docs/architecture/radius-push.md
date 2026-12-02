@@ -63,8 +63,16 @@ and access token from `RADIUS_API_URL` and `RADIUS_ACCESS_TOKEN`, or
 `--api-url` and `--token`. Other flags: `--build <digest>`, `--environment`
 (default `production`), `--organization`, `--json`.
 
-- The access token needs `deployment.write` in the organization. It can push
-  to any agent in that organization.
+- The access token needs `deployment.write` in the organization. What it can
+  push depends on its kind:
+  - An **organization token** (`developer_tokens.agent_id` is null) can push
+    any agent in the organization. An agent's first push needs one, because
+    that push creates the agent.
+  - An **agent token** (`agent_id` set) can push, promote, roll back and read
+    only its own agent. Any other agent, including a new one, gets 403, so it
+    cannot create agents. It can hold only `agent.read`, `deployment.read` and
+    `deployment.write`; other scopes are refused when it is created and dropped
+    when it is used.
 - If `radius.json` changed since the build, the command stops and asks for a
   new `radius build`.
 - `prepare` uses the key `prepare-<organization>-<buildDigest>-<environment>`,
@@ -158,8 +166,10 @@ the [self-hosting guide](../self-hosting/README.md).
 - Images are encrypted in transit, not at rest. Keep the registry volume on
   an encrypted disk or encrypted cloud storage.
 - An upload that takes longer than 60 minutes fails.
-- Access tokens cover every agent in their organization; per-agent tokens
-  are not implemented.
+- Revoking a developer token does not stop an upload it already prepared. The
+  upload password works until the upload expires, up to 60 minutes.
+- The `/api/platform/v1/sync` routes do not check developer-token scopes, so an
+  agent token is not limited there yet.
 - Other registries (ECR, Artifact Registry, ACR, Harbor) would need a new
   credential issuer in platform-api; the `prepare` contract and the CLI stay
   the same.

@@ -40,8 +40,7 @@ export default async function SettingsPage() {
               "Developer tokens could not be loaded. Refresh to try again.";
           })
       : Promise.resolve(),
-    // Agents for the create-token form. If this fails, the form still offers
-    // organization tokens and says why agents are missing.
+    // Agents for the create form. On failure, only organization tokens are offered.
     canManageDeveloperTokens(organization.role)
       ? client
           .listAgents(organization.slug)
