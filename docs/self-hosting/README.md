@@ -164,6 +164,23 @@ and prevents a token from revoking itself. Creation retries with the same
 idempotency key fail with the created token ID but never replay its secret.
 Revocation is idempotent and audit-recorded.
 
+### Organization and agent tokens
+
+The create form has an **Agent** choice. "All agents" creates an organization
+token, which works for every agent. Picking an agent creates an agent token,
+which works for that agent only and can hold only Read agents, Read
+deployments and Change deployments. Use them like this:
+
+1. **First push of a new agent:** create an organization token. It expires
+   after 1 day by default. Push once; that push creates the agent.
+2. **CI:** create an agent token for that agent. It expires after 90 days by
+   default. Store it as a CI secret and use it for every later push.
+3. **Rotation:** tokens cannot be extended. Create a new agent token, update
+   the CI secret, then revoke the old token.
+
+A leaked agent token cannot touch other agents, create tokens, or manage
+members. Keep organization tokens short-lived and out of CI.
+
 The created secret must be copied before leaving the page. Owners, admins, and developers can promote or roll back verified
 deployments from an agent's deployment inventory. Viewers remain read-only.
 

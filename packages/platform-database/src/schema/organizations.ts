@@ -106,8 +106,7 @@ export const developerTokens = radiusPlatform.table(
       .notNull()
       .references(() => organizationMemberships.id, { onDelete: "restrict" }),
     label: text("label").notNull(),
-    // NULL: an organization token, valid for every agent in the organization.
-    // Set: an agent token, valid only for this agent.
+    // NULL = organization token (all agents); set = agent token (this agent only).
     agentId: uuid("agent_id").references(() => agents.id, {
       onDelete: "restrict",
     }),

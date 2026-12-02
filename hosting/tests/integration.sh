@@ -106,9 +106,7 @@ curl -sS -o /dev/null -D - "http://127.0.0.1:${TEST_REGISTRY_PORT}/v2/" \
   -u "radius:static-registry-password" \
   "http://127.0.0.1:${TEST_REGISTRY_PORT}/v2/")" == "401" ]]
 
-# Prints a prepare request for the example agent's build into environment $1.
-# $2, when given, names another agent ref in its place. Call it inside $(...)
-# so its cd stays in the subshell.
+# Prints a prepare request for environment $1 (agent $2 if given). Call in $(...).
 prepare_request() {
   cd "${ROOT_DIR}/examples/typescript-agent" && node -e '
     const fs = require("fs");
@@ -310,9 +308,7 @@ docker exec "${COMPOSE_PROJECT_NAME}-postgres-1" \
     WHERE upload_id = '${upload_id}'" >/dev/null
 [[ "$(registry_token_status "${upload_username}:${upload_password}")" == "401" ]]
 
-# Agent tokens act on their own agent only, cannot create agents, and lose any
-# scope beyond agent and deployment access. The organization token used
-# everywhere else in this script is unaffected.
+# Agent tokens act only on their own agent and lose non-agent scopes.
 agent_access_token="radius_pat_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 agent_token_hash="$(printf '%s' "${agent_access_token}" | shasum -a 256 | awk '{print $1}')"
 docker exec "${COMPOSE_PROJECT_NAME}-postgres-1" \
@@ -368,11 +364,9 @@ prepare_status() {
   -H "Authorization: Bearer ${agent_access_token}" \
   "http://127.0.0.1:${TEST_API_PORT}/api/platform/v1/organizations/verify/developer-tokens")" == "403" ]]
 
-# Admins create agent tokens through the API. Unknown agents and scopes an
-# agent token cannot hold are rejected.
+# Admins create agent tokens through the API.
 create_token_response="$(mktemp)"
-# Prints the HTTP status of creating a token for agent $1 with the
-# space-separated scopes $2.
+# Prints the HTTP status of creating a token for agent $1 with scopes $2.
 create_agent_token_status() {
   curl -sS -o "${create_token_response}" -w '%{http_code}' -X POST \
     -H "Authorization: Bearer ${access_token}" \

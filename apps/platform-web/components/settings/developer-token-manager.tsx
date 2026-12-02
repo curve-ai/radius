@@ -142,8 +142,7 @@ function CreateDeveloperTokenForm({
   const [expiry, setExpiry] = useState<TokenExpiryChoice>(
     DEFAULT_ORGANIZATION_TOKEN_EXPIRY,
   );
-  // Switching between organization and agent token resets the expiry to
-  // that kind's default.
+  // Changing the token kind resets the expiry to that kind's default.
   function chooseAgent(value: string) {
     setAgent(value);
     setExpiry(
@@ -323,8 +322,7 @@ function DeveloperTokenRow({
     INITIAL_REVOKE_STATE,
   );
   const revoked = token.revokedAt !== null;
-  // Depends on the current time, so the server and browser renders can differ
-  // by a moment. The texts that use it suppress React's hydration warning.
+  // Uses the current time, so texts showing it suppress hydration warnings.
   const expired =
     token.expiresAt !== null && new Date(token.expiresAt) <= new Date();
   return (
