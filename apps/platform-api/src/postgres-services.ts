@@ -996,12 +996,20 @@ async function createDeveloperToken(options: {
   idempotencyKey: string;
   access: OrganizationMutationAccess;
 }): Promise<CreateDeveloperTokenResponse> {
+  const agentRef = options.request.agent ?? null;
   for (const scope of options.request.scopes) {
     if (!options.access.scopes.has(scope)) {
       throw new PlatformApiError(
         403,
         "TOKEN_SCOPE_ESCALATION",
         `Cannot grant developer-token scope ${scope}`,
+      );
+    }
+    if (agentRef !== null && !AGENT_TOKEN_SCOPES.has(scope)) {
+      throw new PlatformApiError(
+        400,
+        "TOKEN_SCOPE_INVALID",
+        `Agent tokens cannot hold scope ${scope}`,
       );
     }
   }
@@ -1015,7 +1023,11 @@ async function createDeveloperToken(options: {
       "Developer-token expiry must be in the future",
     );
   }
-  const requestDigest = digestJson(options.request);
+  // Omitted and null agent digest alike, matching digests from before agent tokens.
+  const requestDigest = digestJson({
+    ...options.request,
+    agent: agentRef ?? undefined,
+  });
   return withPlatformTransaction(options.pool, async (client) => {
     await lockIdempotency(
       client,
@@ -1038,6 +1050,23 @@ async function createDeveloperToken(options: {
       );
     }
 
+    let agentId: string | null = null;
+    if (agentRef !== null) {
+      const agent = await client.query<{ agent_id: string }>(
+        `
+          SELECT agent_id FROM radius_platform.agents
+          WHERE agent_ref = $1
+            AND organization_id = $2
+            AND lifecycle_state = 'active'
+        `,
+        [agentRef, options.access.organizationId],
+      );
+      if (!agent.rows[0]) {
+        throw new PlatformApiError(404, "AGENT_NOT_FOUND", "Agent not found");
+      }
+      agentId = agent.rows[0].agent_id;
+    }
+
     const secret = `radius_pat_${randomBytes(32).toString("base64url")}`;
     const developerTokenId = randomUUID();
     await client.query(
@@ -1048,8 +1077,9 @@ async function createDeveloperToken(options: {
           label,
           token_hash,
           token_prefix,
-          expires_at
-        ) VALUES ($1, $2, $3, $4, $5, $6)
+          expires_at,
+          agent_id
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
       `,
       [
         developerTokenId,
@@ -1058,6 +1088,7 @@ async function createDeveloperToken(options: {
         sha256Buffer(secret),
         secret.slice(0, 16),
         options.request.expiresAt,
+        agentId,
       ],
     );
     for (const scope of new Set(options.request.scopes)) {
@@ -1098,6 +1129,7 @@ async function createDeveloperToken(options: {
         developerTokenId,
         scopes: token.scopes,
         expiresAt: token.expiresAt,
+        agent: token.agent,
       },
       access: options.access,
     });
@@ -1206,6 +1238,7 @@ interface DeveloperTokenRow {
   expires_at: Date | null;
   revoked_at: Date | null;
   scopes: DeveloperTokenScope[];
+  agent_ref: string | null;
 }
 
 function developerTokenSummaryQuery(predicate: string): string {
@@ -1222,14 +1255,17 @@ function developerTokenSummaryQuery(predicate: string): string {
         array_agg(scope.scope_code ORDER BY scope.scope_code)
           FILTER (WHERE scope.scope_code IS NOT NULL),
         ARRAY[]::text[]
-      ) AS scopes
+      ) AS scopes,
+      agent.agent_ref
     FROM radius_platform.developer_tokens AS token
     JOIN radius_platform.organization_memberships AS membership
       ON membership.membership_id = token.membership_id
     LEFT JOIN radius_platform.developer_token_scopes AS scope
       ON scope.developer_token_id = token.developer_token_id
+    LEFT JOIN radius_platform.agents AS agent
+      ON agent.agent_id = token.agent_id
     WHERE ${predicate}
-    GROUP BY token.developer_token_id
+    GROUP BY token.developer_token_id, agent.agent_ref
     ORDER BY token.created_at DESC, token.developer_token_id DESC
   `;
 }
@@ -1273,6 +1309,7 @@ function publicDeveloperToken(
     expiresAt: row.expires_at?.toISOString() ?? null,
     revokedAt: row.revoked_at?.toISOString() ?? null,
     current: row.developer_token_id === currentDeveloperTokenId,
+    agent: row.agent_ref,
   };
 }
 
