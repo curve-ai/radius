@@ -136,6 +136,8 @@ export async function createDeveloperTokenAction(
         label,
         scopes: scopes as DeveloperTokenScope[],
         expiresAt: null,
+        // Empty means "All agents": an organization token.
+        agent: formString(formData, "agent") || null,
       },
       randomUUID(),
     );

@@ -16,6 +16,13 @@ export const DEPLOYMENT_TOKEN_SCOPES: readonly DeveloperTokenScope[] = [
   "installation.write",
 ];
 
+// The only scopes an agent token can hold. The Platform API enforces the same list.
+export const AGENT_TOKEN_SCOPES: readonly DeveloperTokenScope[] = [
+  "agent.read",
+  "deployment.read",
+  "deployment.write",
+];
+
 export function canManageDeveloperTokens(
   role: PlatformOrganizationRole,
 ): boolean {
