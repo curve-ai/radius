@@ -528,8 +528,7 @@ async function bootstrapDevelopmentAuthority(
         accessToken.slice(0, Math.min(12, accessToken.length)),
       ],
     );
-    // Every scope, like the owner role, so the local dashboard can manage
-    // developer tokens and members.
+    // Every scope, like the owner role, so the local dashboard works fully.
     for (const scope of DEVELOPER_TOKEN_SCOPES) {
       await client.query(
         `
@@ -606,8 +605,7 @@ async function authenticate(
   );
   const row = result.rows[0];
   if (!row) return null;
-  // An agent token whose agent is archived or outside the token's organization
-  // is rejected outright. Treating it as an organization token would widen it.
+  // Agent archived or in another organization: reject, never widen to all agents.
   if (row.restricted_agent_id !== null && row.restricted_agent_ref === null) {
     return null;
   }
@@ -3561,11 +3559,7 @@ function requireScope(
   }
 }
 
-/**
- * An agent token may only act on its own agent. Because a new agent has no
- * token yet, this also stops agent tokens from creating agents. Organization
- * tokens and browser sessions pass unchanged.
- */
+/** An agent token may act only on its own agent, so it cannot create agents. */
 function requireTokenAllowsAgent(
   identity: DatabaseMutationIdentity,
   agent: string,
