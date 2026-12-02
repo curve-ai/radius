@@ -23,6 +23,21 @@ export const AGENT_TOKEN_SCOPES: readonly DeveloperTokenScope[] = [
   "deployment.write",
 ];
 
+// How long a new developer token lasts: days (or "never") mapped to the label
+// the form shows. The keys are the only values the server action accepts.
+export const TOKEN_EXPIRY_CHOICES = {
+  "1": "1 day",
+  "7": "7 days",
+  "30": "30 days",
+  "90": "90 days",
+  never: "Never",
+} as const;
+export type TokenExpiryChoice = keyof typeof TOKEN_EXPIRY_CHOICES;
+// Organization tokens are for an agent's first push, so they expire quickly.
+// Agent tokens live in CI and are rotated.
+export const DEFAULT_ORGANIZATION_TOKEN_EXPIRY: TokenExpiryChoice = "1";
+export const DEFAULT_AGENT_TOKEN_EXPIRY: TokenExpiryChoice = "90";
+
 export function canManageDeveloperTokens(
   role: PlatformOrganizationRole,
 ): boolean {

@@ -10,7 +10,11 @@ import type { PlatformOrganizationRole } from "@/lib/platform-permissions";
 import {
   AGENT_TOKEN_SCOPES,
   allowedDeveloperTokenScopes,
+  DEFAULT_AGENT_TOKEN_EXPIRY,
+  DEFAULT_ORGANIZATION_TOKEN_EXPIRY,
   DEPLOYMENT_TOKEN_SCOPES,
+  TOKEN_EXPIRY_CHOICES,
+  type TokenExpiryChoice,
 } from "@/lib/platform-permissions";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -135,6 +139,19 @@ function CreateDeveloperTokenForm({
   );
   const [agent, setAgent] = useState(ALL_AGENTS);
   const agentToken = agent !== ALL_AGENTS;
+  const [expiry, setExpiry] = useState<TokenExpiryChoice>(
+    DEFAULT_ORGANIZATION_TOKEN_EXPIRY,
+  );
+  // Switching between organization and agent token resets the expiry to
+  // that kind's default.
+  function chooseAgent(value: string) {
+    setAgent(value);
+    setExpiry(
+      value === ALL_AGENTS
+        ? DEFAULT_ORGANIZATION_TOKEN_EXPIRY
+        : DEFAULT_AGENT_TOKEN_EXPIRY,
+    );
+  }
   // An agent token can only hold the agent scopes, so hide the rest.
   const shownScopes = SCOPE_PRESENTATION_ORDER.filter(
     (scope) =>
@@ -145,6 +162,7 @@ function CreateDeveloperTokenForm({
     <form action={formAction} className="border-b border-border px-4 py-4">
       <input type="hidden" name="organization" value={organization} />
       <input type="hidden" name="agent" value={agentToken ? agent : ""} />
+      <input type="hidden" name="expiresInDays" value={expiry} />
       <div className="grid gap-4 lg:grid-cols-[minmax(12rem,0.8fr)_minmax(18rem,1.2fr)]">
         <div className="space-y-2">
           <label
@@ -170,7 +188,7 @@ function CreateDeveloperTokenForm({
           >
             Agent
           </label>
-          <Select value={agent} onValueChange={setAgent}>
+          <Select value={agent} onValueChange={chooseAgent}>
             <SelectTrigger id="developer-token-agent">
               <SelectValue />
             </SelectTrigger>
@@ -191,6 +209,31 @@ function CreateDeveloperTokenForm({
               : agentToken
                 ? "Works for this agent only. Use it in CI after the first push."
                 : "Works for every agent. Needed for an agent's first push."}
+          </p>
+          <label
+            htmlFor="developer-token-expiry"
+            className="block pt-2 text-sm text-foreground"
+          >
+            Expires
+          </label>
+          <Select
+            value={expiry}
+            onValueChange={(value) => setExpiry(value as TokenExpiryChoice)}
+          >
+            <SelectTrigger id="developer-token-expiry">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Object.entries(TOKEN_EXPIRY_CHOICES).map(([choice, label]) => (
+                <SelectItem key={choice} value={choice}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">
+            Tokens cannot be extended. To rotate, create a new token, update CI,
+            then revoke the old one.
           </p>
         </div>
         <fieldset>
@@ -280,6 +323,10 @@ function DeveloperTokenRow({
     INITIAL_REVOKE_STATE,
   );
   const revoked = token.revokedAt !== null;
+  // Depends on the current time, so the server and browser renders can differ
+  // by a moment. The texts that use it suppress React's hydration warning.
+  const expired =
+    token.expiresAt !== null && new Date(token.expiresAt) <= new Date();
   return (
     <div className="border-b border-border px-4 py-3 last:border-b-0">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -289,8 +336,17 @@ function DeveloperTokenRow({
             <p className="font-mono text-xs text-muted-foreground">
               {token.prefix}
             </p>
-            <p className="text-xs text-muted-foreground">
-              {revoked ? "Revoked" : token.current ? "Current" : "Active"}
+            <p
+              className="text-xs text-muted-foreground"
+              suppressHydrationWarning
+            >
+              {revoked
+                ? "Revoked"
+                : expired
+                  ? "Expired"
+                  : token.current
+                    ? "Current"
+                    : "Active"}
             </p>
             <p className="text-xs text-muted-foreground">
               ·{" "}
@@ -304,11 +360,17 @@ function DeveloperTokenRow({
           <p className="mt-1 text-xs text-muted-foreground">
             {token.scopes.join(", ")}
           </p>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p
+            className="mt-1 text-xs text-muted-foreground"
+            suppressHydrationWarning
+          >
             Created {formatTimestamp(token.createdAt)}
             {token.lastUsedAt
               ? `, last used ${formatTimestamp(token.lastUsedAt)}`
               : ""}
+            {token.expiresAt
+              ? `, ${expired ? "expired" : "expires"} ${formatTimestamp(token.expiresAt)}`
+              : ", never expires"}
           </p>
           {state.status !== "idle" ? (
             <p
