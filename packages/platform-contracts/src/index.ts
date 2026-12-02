@@ -147,6 +147,8 @@ export const DeveloperTokenSummarySchema = z.object({
   expiresAt: timestamp.nullable(),
   revokedAt: timestamp.nullable(),
   current: z.boolean(),
+  // null = organization token; default covers older servers and replayed responses.
+  agent: agentRef.nullable().default(null),
 });
 
 export const ListDeveloperTokensResponseSchema = z.object({
@@ -161,6 +163,8 @@ export const CreateDeveloperTokenRequestSchema = z
     label: z.string().trim().min(1).max(120),
     scopes: z.array(DeveloperTokenScopeSchema).min(1).max(8),
     expiresAt: timestamp.nullable(),
+    /** Limits the token to this agent. Omit or null for an organization token. */
+    agent: agentRef.nullable().optional(),
   })
   .superRefine((request, context) => {
     if (new Set(request.scopes).size !== request.scopes.length) {
