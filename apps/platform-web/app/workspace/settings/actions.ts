@@ -15,6 +15,7 @@ import {
   allowedDeveloperTokenScopes,
   canManageDeveloperTokens,
   canManageOrganizationMembers,
+  TOKEN_EXPIRY_CHOICES,
 } from "@/lib/platform-permissions";
 import type {
   CreateDeveloperTokenActionState,
@@ -129,13 +130,22 @@ export async function createDeveloperTokenAction(
       );
     }
 
+    const expiry = formString(formData, "expiresInDays");
+    if (!Object.hasOwn(TOKEN_EXPIRY_CHOICES, expiry)) {
+      return failure("Choose when the token expires.");
+    }
+    const expiresAt =
+      expiry === "never"
+        ? null
+        : new Date(Date.now() + Number(expiry) * 86_400_000).toISOString();
+
     const result = await context.client.createDeveloperToken(
       organization.slug,
       {
         apiVersion: 1,
         label,
         scopes: scopes as DeveloperTokenScope[],
-        expiresAt: null,
+        expiresAt,
         // Empty means "All agents": an organization token.
         agent: formString(formData, "agent") || null,
       },
