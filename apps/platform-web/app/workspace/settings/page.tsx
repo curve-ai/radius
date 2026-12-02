@@ -24,6 +24,8 @@ export default async function SettingsPage() {
 
   let tokens: DeveloperTokenSummary[] = [];
   let tokenLoadError: string | undefined;
+  let agents: { agent: string; name: string }[] = [];
+  let agentLoadFailed = false;
   let memberships: OrganizationMembershipSummary[] = [];
   let membershipLoadError: string | undefined;
   await Promise.all([
@@ -36,6 +38,18 @@ export default async function SettingsPage() {
           .catch(() => {
             tokenLoadError =
               "Developer tokens could not be loaded. Refresh to try again.";
+          })
+      : Promise.resolve(),
+    // Agents for the create-token form. If this fails, the form still offers
+    // organization tokens and says why agents are missing.
+    canManageDeveloperTokens(organization.role)
+      ? client
+          .listAgents(organization.slug)
+          .then((response) => {
+            agents = response.agents;
+          })
+          .catch(() => {
+            agentLoadFailed = true;
           })
       : Promise.resolve(),
     canManageOrganizationMembers(organization.role)
@@ -128,6 +142,8 @@ export default async function SettingsPage() {
                 organization={organization.slug}
                 role={organization.role}
                 tokens={tokens}
+                agents={agents}
+                agentLoadFailed={agentLoadFailed}
                 loadError={tokenLoadError}
               />
             ) : (

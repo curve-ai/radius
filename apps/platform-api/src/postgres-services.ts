@@ -528,13 +528,9 @@ async function bootstrapDevelopmentAuthority(
         accessToken.slice(0, Math.min(12, accessToken.length)),
       ],
     );
-    for (const scope of [
-      "agent.read",
-      "deployment.read",
-      "deployment.write",
-      "deployment.read",
-      "deployment.write",
-    ]) {
+    // Every scope, like the owner role, so the local dashboard can manage
+    // developer tokens and members.
+    for (const scope of DEVELOPER_TOKEN_SCOPES) {
       await client.query(
         `
           INSERT INTO radius_platform.developer_token_scopes (
