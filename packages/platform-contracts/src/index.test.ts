@@ -118,6 +118,26 @@ test("validates bounded atomic developer-token scopes", () => {
   );
 });
 
+test("accepts an optional agent on developer-token requests", () => {
+  const base = {
+    apiVersion: 1,
+    label: "CI deploy",
+    scopes: ["deployment.write"],
+    expiresAt: null,
+  };
+  assert.equal(CreateDeveloperTokenRequestSchema.parse(base).agent, undefined);
+  assert.equal(
+    CreateDeveloperTokenRequestSchema.parse({
+      ...base,
+      agent: "agent_example1",
+    }).agent,
+    "agent_example1",
+  );
+  assert.throws(() =>
+    CreateDeveloperTokenRequestSchema.parse({ ...base, agent: "not-an-agent" }),
+  );
+});
+
 const manifest = {
   schemaVersion: 1,
   agent: "agent_example1",
