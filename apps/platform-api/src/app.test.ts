@@ -317,9 +317,7 @@ test("fails closed when a browser session does not match the organization host",
   platformServices.authenticate = async (token) =>
     token === "valid" ? { accountId, response: browserIdentity } : null;
   platformServices.authenticateBrowserSession = async (token) =>
-    token === "browser-valid" 
-      ? { accountId, response: browserIdentity }
-      : null;
+    token === "browser-valid" ? { accountId, response: browserIdentity } : null;
   const app = createPlatformApp(platformServices, {
     browserAuth: {
       sessionCookieName: "radius_platform_session",
