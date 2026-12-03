@@ -37,6 +37,9 @@ import type {
   UpdateOrganizationMembershipResponse,
 } from "@curve-ai/platform-contracts";
 import { DEVELOPER_TOKEN_SCOPES } from "@curve-ai/platform-contracts";
+import type { RegistryTokenSigner } from "@curve-ai/platform-providers";
+
+import type { RegistryUploadRecord } from "./registry-token.js";
 
 import {
   PlatformApiError,
@@ -62,6 +65,8 @@ interface PostgresIdentity extends PlatformRequestIdentity {
   developerTokenId: string;
   organizationId: string;
   scopes: ReadonlySet<DeveloperTokenScope>;
+  /** Set for an agent token: the only agent ref it may act on. */
+  restrictedAgentRef: string | null;
 }
 
 interface BrowserSessionIdentity extends PlatformRequestIdentity {
@@ -102,6 +107,13 @@ const ROLE_SCOPES: Record<
   viewer: ["agent.read", "deployment.read", "installation.write"],
 };
 
+// The most an agent token can do, whatever scopes its row holds.
+const AGENT_TOKEN_SCOPES: ReadonlySet<DeveloperTokenScope> = new Set([
+  "agent.read",
+  "deployment.read",
+  "deployment.write",
+]);
+
 export interface PostgresPlatformOptions {
   connectionString: string;
   bootstrapDevelopmentAuthority?: boolean;
@@ -112,6 +124,9 @@ export interface PostgresPlatformOptions {
   allowInsecureRegistryVerification?: boolean;
   registryUsername?: string;
   registryPassword?: string;
+  // When set, each upload gets its own password and the registry verifier
+  // signs its own pull tokens; the static username and password are unused.
+  registryTokenSigner?: RegistryTokenSigner;
   fetch?: PlatformRegistryFetch;
   now?: () => Date;
 }
@@ -137,6 +152,7 @@ export async function createPostgresPlatformServices(
       options.allowInsecureRegistryVerification ?? false,
     username: registryUsername,
     password: registryPassword,
+    tokenSigner: options.registryTokenSigner,
     fetch: options.fetch,
   });
   const now = options.now ?? (() => new Date());
@@ -273,6 +289,7 @@ export async function createPostgresPlatformServices(
     listAgentDeployments: async ({ identity, agent, limit, cursor }) => {
       const actor = requireDatabaseReadIdentity(identity);
       if (isPostgresIdentity(actor)) requireScope(actor, "deployment.read");
+      requireTokenAllowsAgent(actor, agent);
       return listAgentDeployments(pool, actor, agent, limit, cursor);
     },
 
@@ -285,6 +302,7 @@ export async function createPostgresPlatformServices(
     }) => {
       const actor = requireDatabaseReadIdentity(identity);
       if (isPostgresIdentity(actor)) requireScope(actor, "deployment.read");
+      requireTokenAllowsAgent(actor, agent);
       return listAgentEnvironmentHistory(
         pool,
         actor,
@@ -297,6 +315,7 @@ export async function createPostgresPlatformServices(
 
     prepareAgentDeployment: async ({ identity, request, idempotencyKey }) => {
       const actor = requireDatabaseMutationIdentity(identity);
+      requireTokenAllowsAgent(actor, request.agent);
       const access = await requireOrganizationMutationAccess(
         pool,
         actor,
@@ -311,6 +330,7 @@ export async function createPostgresPlatformServices(
         registry,
         registryUsername,
         registryPassword,
+        registryTokenSigner: options.registryTokenSigner,
         now,
         access,
       });
@@ -323,6 +343,7 @@ export async function createPostgresPlatformServices(
       idempotencyKey,
     }) => {
       const actor = requireDatabaseMutationIdentity(identity);
+      requireTokenAllowsAgent(actor, agent);
       const access = await requireOrganizationMutationAccess(
         pool,
         actor,
@@ -507,13 +528,8 @@ async function bootstrapDevelopmentAuthority(
         accessToken.slice(0, Math.min(12, accessToken.length)),
       ],
     );
-    for (const scope of [
-      "agent.read",
-      "deployment.read",
-      "deployment.write",
-      "deployment.read",
-      "deployment.write",
-    ]) {
+    // Every scope, like the owner role, so the local dashboard works fully.
+    for (const scope of DEVELOPER_TOKEN_SCOPES) {
       await client.query(
         `
           INSERT INTO radius_platform.developer_token_scopes (
@@ -540,6 +556,8 @@ async function authenticate(
     organization_name: string;
     role_code: PlatformOrganizationRole;
     scopes: DeveloperTokenScope[];
+    restricted_agent_id: string | null;
+    restricted_agent_ref: string | null;
   }>(
     `
       SELECT
@@ -550,7 +568,9 @@ async function authenticate(
         organization.slug AS organization_slug,
         organization.display_name AS organization_name,
         membership.role_code,
-        array_agg(scope.scope_code ORDER BY scope.scope_code) AS scopes
+        array_agg(scope.scope_code ORDER BY scope.scope_code) AS scopes,
+        token.agent_id AS restricted_agent_id,
+        agent.agent_ref AS restricted_agent_ref
       FROM radius_platform.developer_tokens AS token
       JOIN radius_platform.developer_token_scopes AS scope
         ON scope.developer_token_id = token.developer_token_id
@@ -560,6 +580,10 @@ async function authenticate(
         ON account.account_id = membership.account_id
       JOIN radius_platform.organizations AS organization
         ON organization.organization_id = membership.organization_id
+      LEFT JOIN radius_platform.agents AS agent
+        ON agent.agent_id = token.agent_id
+        AND agent.organization_id = organization.organization_id
+        AND agent.lifecycle_state = 'active'
       WHERE token.token_hash = $1
         AND token.revoked_at IS NULL
         AND (token.expires_at IS NULL OR token.expires_at > clock_timestamp())
@@ -573,12 +597,24 @@ async function authenticate(
         organization.organization_id,
         organization.slug,
         organization.display_name,
-        membership.role_code
+        membership.role_code,
+        token.agent_id,
+        agent.agent_ref
     `,
     [sha256Buffer(accessToken)],
   );
   const row = result.rows[0];
   if (!row) return null;
+  // Agent archived or in another organization: reject, never widen to all agents.
+  if (row.restricted_agent_id !== null && row.restricted_agent_ref === null) {
+    return null;
+  }
+  let scopes = new Set(row.scopes);
+  if (row.restricted_agent_ref !== null) {
+    scopes = new Set(
+      row.scopes.filter((scope) => AGENT_TOKEN_SCOPES.has(scope)),
+    );
+  }
   await pool.query(
     `UPDATE radius_platform.developer_tokens SET last_used_at = clock_timestamp()
      WHERE developer_token_id = $1
@@ -590,7 +626,8 @@ async function authenticate(
     membershipId: row.membership_id,
     developerTokenId: row.developer_token_id,
     organizationId: row.organization_id,
-    scopes: new Set(row.scopes),
+    scopes,
+    restrictedAgentRef: row.restricted_agent_ref,
     response: {
       apiVersion: 1,
       accountId: row.account_id,
@@ -955,12 +992,20 @@ async function createDeveloperToken(options: {
   idempotencyKey: string;
   access: OrganizationMutationAccess;
 }): Promise<CreateDeveloperTokenResponse> {
+  const agentRef = options.request.agent ?? null;
   for (const scope of options.request.scopes) {
     if (!options.access.scopes.has(scope)) {
       throw new PlatformApiError(
         403,
         "TOKEN_SCOPE_ESCALATION",
         `Cannot grant developer-token scope ${scope}`,
+      );
+    }
+    if (agentRef !== null && !AGENT_TOKEN_SCOPES.has(scope)) {
+      throw new PlatformApiError(
+        400,
+        "TOKEN_SCOPE_INVALID",
+        `Agent tokens cannot hold scope ${scope}`,
       );
     }
   }
@@ -974,7 +1019,11 @@ async function createDeveloperToken(options: {
       "Developer-token expiry must be in the future",
     );
   }
-  const requestDigest = digestJson(options.request);
+  // Omitted and null agent digest alike, matching digests from before agent tokens.
+  const requestDigest = digestJson({
+    ...options.request,
+    agent: agentRef ?? undefined,
+  });
   return withPlatformTransaction(options.pool, async (client) => {
     await lockIdempotency(
       client,
@@ -997,6 +1046,23 @@ async function createDeveloperToken(options: {
       );
     }
 
+    let agentId: string | null = null;
+    if (agentRef !== null) {
+      const agent = await client.query<{ agent_id: string }>(
+        `
+          SELECT agent_id FROM radius_platform.agents
+          WHERE agent_ref = $1
+            AND organization_id = $2
+            AND lifecycle_state = 'active'
+        `,
+        [agentRef, options.access.organizationId],
+      );
+      if (!agent.rows[0]) {
+        throw new PlatformApiError(404, "AGENT_NOT_FOUND", "Agent not found");
+      }
+      agentId = agent.rows[0].agent_id;
+    }
+
     const secret = `radius_pat_${randomBytes(32).toString("base64url")}`;
     const developerTokenId = randomUUID();
     await client.query(
@@ -1007,8 +1073,9 @@ async function createDeveloperToken(options: {
           label,
           token_hash,
           token_prefix,
-          expires_at
-        ) VALUES ($1, $2, $3, $4, $5, $6)
+          expires_at,
+          agent_id
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7)
       `,
       [
         developerTokenId,
@@ -1017,6 +1084,7 @@ async function createDeveloperToken(options: {
         sha256Buffer(secret),
         secret.slice(0, 16),
         options.request.expiresAt,
+        agentId,
       ],
     );
     for (const scope of new Set(options.request.scopes)) {
@@ -1057,6 +1125,7 @@ async function createDeveloperToken(options: {
         developerTokenId,
         scopes: token.scopes,
         expiresAt: token.expiresAt,
+        agent: token.agent,
       },
       access: options.access,
     });
@@ -1165,6 +1234,7 @@ interface DeveloperTokenRow {
   expires_at: Date | null;
   revoked_at: Date | null;
   scopes: DeveloperTokenScope[];
+  agent_ref: string | null;
 }
 
 function developerTokenSummaryQuery(predicate: string): string {
@@ -1181,14 +1251,17 @@ function developerTokenSummaryQuery(predicate: string): string {
         array_agg(scope.scope_code ORDER BY scope.scope_code)
           FILTER (WHERE scope.scope_code IS NOT NULL),
         ARRAY[]::text[]
-      ) AS scopes
+      ) AS scopes,
+      agent.agent_ref
     FROM radius_platform.developer_tokens AS token
     JOIN radius_platform.organization_memberships AS membership
       ON membership.membership_id = token.membership_id
     LEFT JOIN radius_platform.developer_token_scopes AS scope
       ON scope.developer_token_id = token.developer_token_id
+    LEFT JOIN radius_platform.agents AS agent
+      ON agent.agent_id = token.agent_id
     WHERE ${predicate}
-    GROUP BY token.developer_token_id
+    GROUP BY token.developer_token_id, agent.agent_ref
     ORDER BY token.created_at DESC, token.developer_token_id DESC
   `;
 }
@@ -1232,6 +1305,7 @@ function publicDeveloperToken(
     expiresAt: row.expires_at?.toISOString() ?? null,
     revokedAt: row.revoked_at?.toISOString() ?? null,
     current: row.developer_token_id === currentDeveloperTokenId,
+    agent: row.agent_ref,
   };
 }
 
@@ -1282,9 +1356,14 @@ async function listAgents(
         verification_state
       FROM radius_platform.organization_agent_inventory
       WHERE organization_id = $1
+        AND ($2::text IS NULL OR agent_ref = $2)
       ORDER BY agent_display_name, agent_ref, environment_slug
     `,
-    [organizationId],
+    // An agent token lists only its own agent.
+    [
+      organizationId,
+      isPostgresIdentity(identity) ? identity.restrictedAgentRef : null,
+    ],
   );
   const agents = new Map<string, ListAgentsResponse["agents"][number]>();
   for (const row of result.rows) {
@@ -1505,6 +1584,7 @@ async function prepareAgentDeployment(options: {
   registry: string;
   registryUsername: string;
   registryPassword: string;
+  registryTokenSigner?: RegistryTokenSigner;
   now: () => Date;
 }): Promise<PrepareAgentDeploymentResponse> {
   const requestDigest = digestJson(options.request);
@@ -1556,7 +1636,9 @@ async function prepareAgentDeployment(options: {
     );
     const uploadId = randomUUID();
     const imageReference = `${options.registry}/${options.request.agent}/agent:${uploadId.replaceAll("-", "")}`;
-    const expiresAt = new Date(options.now().getTime() + 15 * 60_000);
+    // Long enough for a large image on a slow link; the registry token
+    // endpoint refuses the upload's password after this.
+    const expiresAt = new Date(options.now().getTime() + 60 * 60_000);
     await client.query(
       `
         INSERT INTO radius_platform.agent_deployment_uploads (
@@ -1589,7 +1671,9 @@ async function prepareAgentDeployment(options: {
         options.request.manifest.minimumDesktopVersion,
         options.request.manifest.protocol.version,
         imageReference,
-        "environment:RADIUS_PLATFORM_REGISTRY_PASSWORD",
+        options.registryTokenSigner
+          ? "registry-token:upload-password"
+          : "environment:RADIUS_PLATFORM_REGISTRY_PASSWORD",
         expiresAt,
       ],
     );
@@ -1624,20 +1708,42 @@ function prepareResponse(
     registry: string;
     registryUsername: string;
     registryPassword: string;
+    registryTokenSigner?: RegistryTokenSigner;
   },
   upload: { upload_id: string; image_reference: string; expires_at: Date },
 ): PrepareAgentDeploymentResponse {
+  // The per-upload password is derived from the upload id, so nothing is
+  // stored and a replayed prepare returns the same one.
+  const signer = options.registryTokenSigner;
   return {
     apiVersion: 1,
     uploadId: upload.upload_id,
     imageReference: upload.image_reference,
     credentials: {
       registry: options.registry,
-      username: options.registryUsername,
-      password: options.registryPassword,
+      username: signer
+        ? `upload-${upload.upload_id}`
+        : options.registryUsername,
+      password: signer
+        ? signer.uploadPassword(upload.upload_id)
+        : options.registryPassword,
       expiresAt: upload.expires_at.toISOString(),
     },
   };
+}
+
+/** What the registry token endpoint needs to know about one upload. */
+export async function findRegistryUpload(
+  pool: PlatformPool,
+  uploadId: string,
+): Promise<RegistryUploadRecord | null> {
+  const result = await pool.query<RegistryUploadRecord>(
+    `SELECT upload_state AS state, expires_at AS "expiresAt",
+            image_reference AS "imageReference"
+     FROM radius_platform.agent_deployment_uploads WHERE upload_id = $1`,
+    [uploadId],
+  );
+  return result.rows[0] ?? null;
 }
 
 async function loadUploadForVerification(
@@ -2013,6 +2119,7 @@ async function changeDeployment(options: {
   request: PromoteAgentDeploymentRequest | RollbackAgentDeploymentRequest;
   idempotencyKey: string;
 }): Promise<AgentEnvironmentChangeResponse> {
+  requireTokenAllowsAgent(options.identity, options.agent);
   const operation = `deployment.${options.action}`;
   const requestDigest = digestJson({
     agent: options.agent,
@@ -3448,6 +3555,22 @@ function requireScope(
       403,
       "FORBIDDEN",
       `Developer token lacks ${scope}`,
+    );
+  }
+}
+
+/** An agent token may act only on its own agent, so it cannot create agents. */
+function requireTokenAllowsAgent(
+  identity: DatabaseMutationIdentity,
+  agent: string,
+): void {
+  if (!isPostgresIdentity(identity)) return;
+  if (identity.restrictedAgentRef === null) return;
+  if (identity.restrictedAgentRef !== agent) {
+    throw new PlatformApiError(
+      403,
+      "FORBIDDEN",
+      "Developer token is limited to a different agent",
     );
   }
 }

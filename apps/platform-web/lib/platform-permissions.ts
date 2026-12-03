@@ -16,6 +16,26 @@ export const DEPLOYMENT_TOKEN_SCOPES: readonly DeveloperTokenScope[] = [
   "installation.write",
 ];
 
+// The only scopes an agent token can hold. The Platform API enforces the same list.
+export const AGENT_TOKEN_SCOPES: readonly DeveloperTokenScope[] = [
+  "agent.read",
+  "deployment.read",
+  "deployment.write",
+];
+
+// Allowed expiry choices (days or "never") and their form labels.
+export const TOKEN_EXPIRY_CHOICES = {
+  "1": "1 day",
+  "7": "7 days",
+  "30": "30 days",
+  "90": "90 days",
+  never: "Never",
+} as const;
+export type TokenExpiryChoice = keyof typeof TOKEN_EXPIRY_CHOICES;
+// Organization tokens are for first pushes (short); agent tokens live in CI.
+export const DEFAULT_ORGANIZATION_TOKEN_EXPIRY: TokenExpiryChoice = "1";
+export const DEFAULT_AGENT_TOKEN_EXPIRY: TokenExpiryChoice = "90";
+
 export function canManageDeveloperTokens(
   role: PlatformOrganizationRole,
 ): boolean {

@@ -11,6 +11,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
+import { agents } from "./agents.js";
 import { accounts } from "./identity.js";
 import { bytea, radiusPlatform } from "./common.js";
 
@@ -105,6 +106,10 @@ export const developerTokens = radiusPlatform.table(
       .notNull()
       .references(() => organizationMemberships.id, { onDelete: "restrict" }),
     label: text("label").notNull(),
+    // NULL = organization token (all agents); set = agent token (this agent only).
+    agentId: uuid("agent_id").references(() => agents.id, {
+      onDelete: "restrict",
+    }),
     tokenHash: bytea("token_hash").notNull(),
     tokenPrefix: text("token_prefix").notNull(),
     createdAt: timestamp("created_at", { withTimezone: true })
@@ -116,6 +121,7 @@ export const developerTokens = radiusPlatform.table(
   },
   (table) => [
     index("developer_tokens_membership_idx").on(table.membershipId),
+    index("developer_tokens_agent_idx").on(table.agentId),
     uniqueIndex("developer_tokens_hash_key").on(table.tokenHash),
     check(
       "developer_tokens_label_check",

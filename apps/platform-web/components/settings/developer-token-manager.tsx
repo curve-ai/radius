@@ -8,12 +8,24 @@ import type {
 } from "@curve-ai/platform-client";
 import type { PlatformOrganizationRole } from "@/lib/platform-permissions";
 import {
+  AGENT_TOKEN_SCOPES,
   allowedDeveloperTokenScopes,
+  DEFAULT_AGENT_TOKEN_EXPIRY,
+  DEFAULT_ORGANIZATION_TOKEN_EXPIRY,
   DEPLOYMENT_TOKEN_SCOPES,
+  TOKEN_EXPIRY_CHOICES,
+  type TokenExpiryChoice,
 } from "@/lib/platform-permissions";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import {
   createDeveloperTokenAction,
   revokeDeveloperTokenAction,
@@ -41,6 +53,14 @@ const SCOPE_LABELS: Record<DeveloperTokenScope, string> = {
   "token.admin": "Manage developer tokens",
 };
 
+// Radix Select items cannot have an empty value, so "All agents" uses this.
+const ALL_AGENTS = "all";
+
+interface AgentOption {
+  agent: string;
+  name: string;
+}
+
 const SCOPE_PRESENTATION_ORDER: readonly DeveloperTokenScope[] = [
   "agent.read",
   "agent.write",
@@ -56,11 +76,15 @@ export function DeveloperTokenManager({
   organization,
   role,
   tokens,
+  agents,
+  agentLoadFailed,
   loadError,
 }: {
   organization: string;
   role: PlatformOrganizationRole;
   tokens: DeveloperTokenSummary[];
+  agents: AgentOption[];
+  agentLoadFailed: boolean;
   loadError?: string;
 }) {
   const allowedScopes = allowedDeveloperTokenScopes(role);
@@ -69,6 +93,8 @@ export function DeveloperTokenManager({
       <CreateDeveloperTokenForm
         organization={organization}
         allowedScopes={allowedScopes}
+        agents={agents}
+        agentLoadFailed={agentLoadFailed}
       />
       <div aria-label="Developer tokens">
         {loadError ? (
@@ -85,6 +111,9 @@ export function DeveloperTokenManager({
               key={token.id}
               organization={organization}
               token={token}
+              agentName={
+                agents.find((option) => option.agent === token.agent)?.name
+              }
             />
           ))
         )}
@@ -96,17 +125,43 @@ export function DeveloperTokenManager({
 function CreateDeveloperTokenForm({
   organization,
   allowedScopes,
+  agents,
+  agentLoadFailed,
 }: {
   organization: string;
   allowedScopes: readonly DeveloperTokenScope[];
+  agents: AgentOption[];
+  agentLoadFailed: boolean;
 }) {
   const [state, formAction, pending] = useActionState(
     createDeveloperTokenAction,
     INITIAL_CREATE_STATE,
   );
+  const [agent, setAgent] = useState(ALL_AGENTS);
+  const agentToken = agent !== ALL_AGENTS;
+  const [expiry, setExpiry] = useState<TokenExpiryChoice>(
+    DEFAULT_ORGANIZATION_TOKEN_EXPIRY,
+  );
+  // Changing the token kind resets the expiry to that kind's default.
+  function chooseAgent(value: string) {
+    setAgent(value);
+    setExpiry(
+      value === ALL_AGENTS
+        ? DEFAULT_ORGANIZATION_TOKEN_EXPIRY
+        : DEFAULT_AGENT_TOKEN_EXPIRY,
+    );
+  }
+  // An agent token can only hold the agent scopes, so hide the rest.
+  const shownScopes = SCOPE_PRESENTATION_ORDER.filter(
+    (scope) =>
+      allowedScopes.includes(scope) &&
+      (!agentToken || AGENT_TOKEN_SCOPES.includes(scope)),
+  );
   return (
     <form action={formAction} className="border-b border-border px-4 py-4">
       <input type="hidden" name="organization" value={organization} />
+      <input type="hidden" name="agent" value={agentToken ? agent : ""} />
+      <input type="hidden" name="expiresInDays" value={expiry} />
       <div className="grid gap-4 lg:grid-cols-[minmax(12rem,0.8fr)_minmax(18rem,1.2fr)]">
         <div className="space-y-2">
           <label
@@ -126,13 +181,64 @@ function CreateDeveloperTokenForm({
           <p className="text-xs text-muted-foreground">
             Use a label that identifies the repository or automation.
           </p>
+          <label
+            htmlFor="developer-token-agent"
+            className="block pt-2 text-sm text-foreground"
+          >
+            Agent
+          </label>
+          <Select value={agent} onValueChange={chooseAgent}>
+            <SelectTrigger id="developer-token-agent">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_AGENTS}>
+                All agents (organization token)
+              </SelectItem>
+              {agents.map((option) => (
+                <SelectItem key={option.agent} value={option.agent}>
+                  {option.name} · {option.agent}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">
+            {agentLoadFailed
+              ? "Agents could not be loaded, so only organization tokens are available."
+              : agentToken
+                ? "Works for this agent only. Use it in CI after the first push."
+                : "Works for every agent. Needed for an agent's first push."}
+          </p>
+          <label
+            htmlFor="developer-token-expiry"
+            className="block pt-2 text-sm text-foreground"
+          >
+            Expires
+          </label>
+          <Select
+            value={expiry}
+            onValueChange={(value) => setExpiry(value as TokenExpiryChoice)}
+          >
+            <SelectTrigger id="developer-token-expiry">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {Object.entries(TOKEN_EXPIRY_CHOICES).map(([choice, label]) => (
+                <SelectItem key={choice} value={choice}>
+                  {label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <p className="text-xs text-muted-foreground">
+            Tokens cannot be extended. To rotate, create a new token, update CI,
+            then revoke the old one.
+          </p>
         </div>
         <fieldset>
           <legend className="text-sm text-foreground">Scopes</legend>
           <div className="mt-2 grid gap-x-4 gap-y-2 sm:grid-cols-2">
-            {SCOPE_PRESENTATION_ORDER.filter((scope) =>
-              allowedScopes.includes(scope),
-            ).map((scope) => (
+            {shownScopes.map((scope) => (
               <label
                 key={scope}
                 className="flex min-h-7 items-center gap-2 text-sm text-foreground"
@@ -205,15 +311,20 @@ function OneTimeSecret({
 function DeveloperTokenRow({
   organization,
   token,
+  agentName,
 }: {
   organization: string;
   token: DeveloperTokenSummary;
+  agentName?: string;
 }) {
   const [state, formAction, pending] = useActionState(
     revokeDeveloperTokenAction,
     INITIAL_REVOKE_STATE,
   );
   const revoked = token.revokedAt !== null;
+  // Uses the current time, so texts showing it suppress hydration warnings.
+  const expired =
+    token.expiresAt !== null && new Date(token.expiresAt) <= new Date();
   return (
     <div className="border-b border-border px-4 py-3 last:border-b-0">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -223,18 +334,41 @@ function DeveloperTokenRow({
             <p className="font-mono text-xs text-muted-foreground">
               {token.prefix}
             </p>
+            <p
+              className="text-xs text-muted-foreground"
+              suppressHydrationWarning
+            >
+              {revoked
+                ? "Revoked"
+                : expired
+                  ? "Expired"
+                  : token.current
+                    ? "Current"
+                    : "Active"}
+            </p>
             <p className="text-xs text-muted-foreground">
-              {revoked ? "Revoked" : token.current ? "Current" : "Active"}
+              ·{" "}
+              {token.agent === null
+                ? "All agents"
+                : agentName
+                  ? `${agentName} · ${token.agent}`
+                  : token.agent}
             </p>
           </div>
           <p className="mt-1 text-xs text-muted-foreground">
             {token.scopes.join(", ")}
           </p>
-          <p className="mt-1 text-xs text-muted-foreground">
+          <p
+            className="mt-1 text-xs text-muted-foreground"
+            suppressHydrationWarning
+          >
             Created {formatTimestamp(token.createdAt)}
             {token.lastUsedAt
               ? `, last used ${formatTimestamp(token.lastUsedAt)}`
               : ""}
+            {token.expiresAt
+              ? `, ${expired ? "expired" : "expires"} ${formatTimestamp(token.expiresAt)}`
+              : ", never expires"}
           </p>
           {state.status !== "idle" ? (
             <p

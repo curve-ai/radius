@@ -62,6 +62,7 @@ function services(): RadiusPlatformServices {
         expiresAt: request.expiresAt,
         revokedAt: null,
         current: false,
+        agent: request.agent ?? null,
       },
       secret: `radius_pat_${"a".repeat(43)}`,
     }),
@@ -77,6 +78,7 @@ function services(): RadiusPlatformServices {
         expiresAt: null,
         revokedAt: "2026-08-26T13:00:00.000Z",
         current: false,
+        agent: null,
       },
     }),
     listAgents: async ({ organization }) => ({
@@ -315,9 +317,7 @@ test("fails closed when a browser session does not match the organization host",
   platformServices.authenticate = async (token) =>
     token === "valid" ? { accountId, response: browserIdentity } : null;
   platformServices.authenticateBrowserSession = async (token) =>
-    token === "browser-valid"
-      ? { accountId, response: browserIdentity }
-      : null;
+    token === "browser-valid" ? { accountId, response: browserIdentity } : null;
   const app = createPlatformApp(platformServices, {
     browserAuth: {
       sessionCookieName: "radius_platform_session",
@@ -340,7 +340,10 @@ test("fails closed when a browser session does not match the organization host",
     { headers: { cookie: "radius_platform_session=browser-valid" } },
   );
   assert.equal(allowed.status, 200);
-  assert.deepEqual((await allowed.json()).organizations, browserIdentity.organizations);
+  assert.deepEqual(
+    (await allowed.json()).organizations,
+    browserIdentity.organizations,
+  );
 
   const deniedBearer = await app.request(
     "https://northwind.curvehq.sh/api/platform/v1/identity",
