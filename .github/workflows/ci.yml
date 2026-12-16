@@ -215,9 +215,12 @@ jobs:
 
       - name: Audit dependencies at all severities
         if: runner.os == 'Linux'
-        # GHSA-g3hv-75wg-m249 (minimatch) is fixed only in minimatch 11, which
-        # breaks the eslint, typescript-eslint and electron-builder versions
-        # that depend on older majors. Every copy is development tooling
-        # matching this repository's own patterns, and `bun audit --production`
-        # is clean. Drop the ignore once those tools move to minimatch 11.
-        run: bun audit --audit-level low --ignore=GHSA-g3hv-75wg-m249
+        # GHSA-g3hv-75wg-m249 and GHSA-c859-jr93-m5j4 (minimatch) are fixed
+        # only in minimatch 11, which breaks the eslint, typescript-eslint and
+        # electron-builder versions that depend on older majors.
+        # GHSA-c6wh-w8c3-cv3g (glob) is fixed only in glob 14; electron-builder
+        # pins @electron/asar 3.4.1, which needs glob 7. Every copy is
+        # development tooling matching this repository's own patterns, and
+        # `bun audit --production` is clean. Drop each ignore once those tools
+        # move to the fixed majors.
+        run: bun audit --audit-level low --ignore=GHSA-g3hv-75wg-m249 --ignore=GHSA-c859-jr93-m5j4 --ignore=GHSA-c6wh-w8c3-cv3g
