@@ -26,7 +26,8 @@
     "@hono/node-server": "2.1.13",
     "cross-spawn": "7.1.2",
     "tar": "8.1.8",
-    "node-gyp": "13.2.0"
+    "node-gyp": "13.2.0",
+    "semver": "7.8.6"
   },
   "trustedDependencies": [
     "@curve-ai/radius-desktop",
