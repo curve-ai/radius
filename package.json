@@ -23,7 +23,10 @@
     "esbuild": "0.28.1",
     "katex": "0.18.4",
     "postcss-selector-parser": "6.1.5",
-    "@hono/node-server": "2.1.5"
+    "@hono/node-server": "2.1.13",
+    "cross-spawn": "7.1.2",
+    "tar": "8.1.8",
+    "node-gyp": "13.2.0"
   },
   "trustedDependencies": [
     "@curve-ai/radius-desktop",
