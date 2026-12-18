@@ -108,7 +108,12 @@ async function project(development?: object) {
     context,
     notes,
     failure: () => failed,
-    descriptors: () => readdir(agentsDir).catch(() => [] as string[]),
+    // Registration writes a `.tmp-<pid>` file and renames it into place, so
+    // count only finished descriptors.
+    descriptors: () =>
+      readdir(agentsDir)
+        .then((names) => names.filter((name) => name.endsWith(".json")))
+        .catch(() => [] as string[]),
     descriptor: async (name: string) =>
       JSON.parse(await readFile(join(agentsDir, name), "utf8")) as {
         endpoint: string;
