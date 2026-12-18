@@ -72,6 +72,9 @@ jobs:
   verify:
     name: Verify (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
+    # A passing run takes under 5 minutes; fail a hung task instead of
+    # waiting for the 6-hour job limit.
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
